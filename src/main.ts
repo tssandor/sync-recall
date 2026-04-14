@@ -1,101 +1,128 @@
-// ABOUTME: Boots the Obsidian plugin and registers commands, settings, and notices.
-// ABOUTME: Keeps plugin lifecycle wiring separate from the Recall sync logic.
-import {App, Editor, MarkdownView, Modal, Notice, Plugin} from 'obsidian';
-import {DEFAULT_SETTINGS, MyPluginSettings, SampleSettingTab} from "./settings";
+// ABOUTME: Boots the Sync Recall plugin and connects Obsidian commands to the sync engine.
+// ABOUTME: Persists plugin settings and sync state between Obsidian sessions.
+import { Notice, Plugin } from "obsidian";
 
-// Remember to rename these classes and interfaces!
+import { ObsidianSyncStore } from "./obsidian-sync-store";
+import { RecallApiClient, RECALL_API_BASE_URL } from "./recall-api";
+import { type RecallSyncState, type RecallSyncSummary, syncRecallCards } from "./sync-engine";
+import { DEFAULT_SETTINGS, type SyncRecallSettings, SyncRecallSettingTab } from "./settings";
 
-export default class MyPlugin extends Plugin {
-	settings: MyPluginSettings;
+interface SyncRecallData {
+	settings: SyncRecallSettings;
+	syncState: RecallSyncState;
+}
 
-	async onload() {
-		await this.loadSettings();
+const EMPTY_SYNC_STATE: RecallSyncState = {
+	cards: {},
+};
 
-		// This creates an icon in the left ribbon.
-		this.addRibbonIcon('dice', 'Sample', (evt: MouseEvent) => {
-			// Called when the user clicks the icon.
-			new Notice('This is a notice!');
-		});
+export default class SyncRecallPlugin extends Plugin {
+	settings: SyncRecallSettings = DEFAULT_SETTINGS;
+	syncState: RecallSyncState = EMPTY_SYNC_STATE;
 
-		// This adds a status bar item to the bottom of the app. Does not work on mobile apps.
-		const statusBarItemEl = this.addStatusBarItem();
-		statusBarItemEl.setText('Status bar text');
+	async onload(): Promise<void> {
+		await this.loadPluginData();
 
-		// This adds a simple command that can be triggered anywhere
 		this.addCommand({
-			id: 'open-modal-simple',
-			name: 'Open modal (simple)',
-			callback: () => {
-				new SampleModal(this.app).open();
-			}
+			id: "sync-cards",
+			name: "Sync cards",
+			callback: async () => {
+				await this.runSync("incremental");
+			},
 		});
-		// This adds an editor command that can perform some operation on the current editor instance
+
 		this.addCommand({
-			id: 'replace-selected',
-			name: 'Replace selected content',
-			editorCallback: (editor: Editor, view: MarkdownView) => {
-				editor.replaceSelection('Sample editor command');
-			}
-		});
-		// This adds a complex command that can check whether the current state of the app allows execution of the command
-		this.addCommand({
-			id: 'open-modal-complex',
-			name: 'Open modal (complex)',
-			checkCallback: (checking: boolean) => {
-				// Conditions to check
-				const markdownView = this.app.workspace.getActiveViewOfType(MarkdownView);
-				if (markdownView) {
-					// If checking is true, we're simply "checking" if the command can be run.
-					// If checking is false, then we want to actually perform the operation.
-					if (!checking) {
-						new SampleModal(this.app).open();
-					}
-
-					// This command will only show up in Command Palette when the check function returns true
-					return true;
-				}
-				return false;
-			}
+			id: "full-resync-cards",
+			name: "Full resync cards",
+			callback: async () => {
+				await this.runSync("full-resync");
+			},
 		});
 
-		// This adds a settings tab so the user can configure various aspects of the plugin
-		this.addSettingTab(new SampleSettingTab(this.app, this));
-
-		// If the plugin hooks up any global DOM events (on parts of the app that doesn't belong to this plugin)
-		// Using this function will automatically remove the event listener when this plugin is disabled.
-		this.registerDomEvent(document, 'click', (evt: MouseEvent) => {
-			new Notice("Click");
-		});
-
-		// When registering intervals, this function will automatically clear the interval when the plugin is disabled.
-		this.registerInterval(window.setInterval(() => console.log('setInterval'), 5 * 60 * 1000));
-
+		this.addSettingTab(new SyncRecallSettingTab(this.app, this));
 	}
 
-	onunload() {
+	async runSync(mode: "incremental" | "full-resync"): Promise<void> {
+		const apiKey = this.settings.apiKey.trim();
+		if (!apiKey) {
+			new Notice("Add your API key in the plugin settings.");
+			return;
+		}
+
+		const folderPath = this.settings.syncFolder.trim();
+		if (!folderPath) {
+			new Notice("Set a target folder in the plugin settings.");
+			return;
+		}
+
+		new Notice(mode === "full-resync" ? "Sync Recall full resync started." : "Sync Recall started.");
+
+		try {
+			const result = await syncRecallCards({
+				client: new RecallApiClient({
+					apiKey,
+					baseUrl: RECALL_API_BASE_URL,
+				}),
+				folderPath,
+				mode,
+				state: this.syncState,
+				store: new ObsidianSyncStore(this.app),
+			});
+
+			this.syncState = result.state;
+			await this.savePluginData();
+
+			new Notice(formatSummary(result.summary));
+		} catch (error) {
+			console.error("Sync Recall failed", error);
+			new Notice(formatError(error));
+		}
 	}
 
-	async loadSettings() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData() as Partial<MyPluginSettings>);
+	async savePluginData(): Promise<void> {
+		await this.saveData({
+			settings: this.settings,
+			syncState: this.syncState,
+		} satisfies SyncRecallData);
 	}
 
-	async saveSettings() {
-		await this.saveData(this.settings);
+	private async loadPluginData(): Promise<void> {
+		const data = await this.loadData() as Partial<SyncRecallData> | null;
+
+		this.settings = {
+			...DEFAULT_SETTINGS,
+			...data?.settings,
+		};
+		this.syncState = normalizeState(data?.syncState);
 	}
 }
 
-class SampleModal extends Modal {
-	constructor(app: App) {
-		super(app);
+function normalizeState(syncState: RecallSyncState | undefined): RecallSyncState {
+	if (!syncState) {
+		return {
+			cards: {},
+		};
 	}
 
-	onOpen() {
-		let {contentEl} = this;
-		contentEl.setText('Woah!');
+	return {
+		cards: syncState.cards ?? {},
+	};
+}
+
+function formatSummary(summary: RecallSyncSummary): string {
+	return [
+		"Sync Recall finished:",
+		`${summary.created} created,`,
+		`${summary.updated} updated,`,
+		`${summary.trashed} trashed,`,
+		`${summary.unchanged} unchanged.`,
+	].join(" ");
+}
+
+function formatError(error: unknown): string {
+	if (error instanceof Error) {
+		return `Sync Recall failed: ${error.message}`;
 	}
 
-	onClose() {
-		const {contentEl} = this;
-		contentEl.empty();
-	}
+	return "Sync Recall failed.";
 }
