@@ -1,0 +1,10 @@
+{
+	"id": "sync-recall",
+	"name": "Sync Recall",
+	"version": "1.0.0",
+	"minAppVersion": "0.15.0",
+	"description": "Sync Recall cards into an Obsidian folder.",
+	"author": "TSS",
+	"authorUrl": "https://github.com/tssandor",
+	"isDesktopOnly": false
+}
