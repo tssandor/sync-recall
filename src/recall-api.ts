@@ -2,7 +2,7 @@
 // ABOUTME: Keeps HTTP request details out of the plugin lifecycle and sync engine.
 import type { RecallCard, RecallCardSummary, RecallClient, RecallChunk } from "./sync-engine";
 
-export const RECALL_API_BASE_URL = "https://api.getrecall.ai/api/v1";
+export const RECALL_API_BASE_URL = "https://backend.getrecall.ai/api/v1";
 
 export interface RecallRequest {
 	url: string;
@@ -120,6 +120,12 @@ function extractErrorMessage(status: number, json: unknown, text: string): strin
 		const detail = "detail" in json ? json.detail : undefined;
 		if (typeof detail === "string" && detail.trim()) {
 			return `Recall API returned ${status}: ${detail}`;
+		}
+		if (typeof detail === "object" && detail !== null && "message" in detail) {
+			const detailMessage = detail.message;
+			if (typeof detailMessage === "string" && detailMessage.trim()) {
+				return `Recall API returned ${status}: ${detailMessage}`;
+			}
 		}
 
 		const message = "message" in json ? json.message : undefined;
