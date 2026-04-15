@@ -2,17 +2,8 @@
 // ABOUTME: Keeps the user-configurable API key and folder separate from sync execution.
 import { App, PluginSettingTab, Setting } from "obsidian";
 
+import { formatLastSyncStatus } from "./plugin-data";
 import SyncRecallPlugin from "./main";
-
-export interface SyncRecallSettings {
-	apiKey: string;
-	syncFolder: string;
-}
-
-export const DEFAULT_SETTINGS: SyncRecallSettings = {
-	apiKey: "",
-	syncFolder: "Recall",
-};
 
 export class SyncRecallSettingTab extends PluginSettingTab {
 	plugin: SyncRecallPlugin;
@@ -42,6 +33,15 @@ export class SyncRecallSettingTab extends PluginSettingTab {
 			});
 
 		new Setting(containerEl)
+			.setName("Connection")
+			.setDesc("Checks whether the current key can reach your saved cards.")
+			.addButton((button) => button
+				.setButtonText("Test connection")
+				.onClick(async () => {
+					await this.plugin.testConnection();
+				}));
+
+		new Setting(containerEl)
 			.setName("Sync folder")
 			.setDesc("Creates one note per saved card in this folder.")
 			.addText((text) => text
@@ -53,17 +53,34 @@ export class SyncRecallSettingTab extends PluginSettingTab {
 				}));
 
 		new Setting(containerEl)
+			.setName("Last sync")
+			.setDesc(formatLastSyncStatus(this.plugin.lastSyncAt));
+
+		new Setting(containerEl)
 			.setName("Run sync")
 			.setDesc("Initial sync runs through the regular sync command when no prior state exists.")
 			.addButton((button) => button
 				.setButtonText("Sync now")
 				.onClick(async () => {
 					await this.plugin.runSync("incremental");
+					this.display();
 				}))
 			.addButton((button) => button
 				.setButtonText("Full resync")
 				.onClick(async () => {
 					await this.plugin.runSync("full-resync");
+					this.display();
+				}));
+
+		new Setting(containerEl)
+			.setName("Stored sync state")
+			.setDesc("Clears the saved card mapping and last sync timestamp without deleting notes.")
+			.addButton((button) => button
+				.setWarning()
+				.setButtonText("Clear sync state")
+				.onClick(async () => {
+					await this.plugin.clearSyncState();
+					this.display();
 				}));
 	}
 }

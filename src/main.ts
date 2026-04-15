@@ -1,24 +1,18 @@
 // ABOUTME: Boots the Sync Recall plugin and connects Obsidian commands to the sync engine.
 // ABOUTME: Persists plugin settings and sync state between Obsidian sessions.
-import { Notice, Plugin } from "obsidian";
+import { Notice, Plugin, requestUrl } from "obsidian";
 
 import { ObsidianSyncStore } from "./obsidian-sync-store";
+import { clearSyncMetadata, normalizePluginData, type StoredSyncRecallData, type SyncRecallData } from "./plugin-data";
+import { DEFAULT_SETTINGS, type SyncRecallSettings } from "./plugin-settings";
 import { RecallApiClient, RECALL_API_BASE_URL } from "./recall-api";
 import { type RecallSyncState, type RecallSyncSummary, syncRecallCards } from "./sync-engine";
-import { DEFAULT_SETTINGS, type SyncRecallSettings, SyncRecallSettingTab } from "./settings";
-
-interface SyncRecallData {
-	settings: SyncRecallSettings;
-	syncState: RecallSyncState;
-}
-
-const EMPTY_SYNC_STATE: RecallSyncState = {
-	cards: {},
-};
+import { SyncRecallSettingTab } from "./settings";
 
 export default class SyncRecallPlugin extends Plugin {
 	settings: SyncRecallSettings = DEFAULT_SETTINGS;
-	syncState: RecallSyncState = EMPTY_SYNC_STATE;
+	syncState: RecallSyncState = { cards: {} };
+	lastSyncAt: string | null = null;
 
 	async onload(): Promise<void> {
 		await this.loadPluginData();
@@ -43,26 +37,21 @@ export default class SyncRecallPlugin extends Plugin {
 	}
 
 	async runSync(mode: "incremental" | "full-resync"): Promise<void> {
-		const apiKey = this.settings.apiKey.trim();
+		const apiKey = this.getApiKey();
 		if (!apiKey) {
-			new Notice("Add your API key in the plugin settings.");
 			return;
 		}
 
-		const folderPath = this.settings.syncFolder.trim();
+		const folderPath = this.getFolderPath();
 		if (!folderPath) {
-			new Notice("Set a target folder in the plugin settings.");
 			return;
 		}
 
-		new Notice(mode === "full-resync" ? "Sync Recall full resync started." : "Sync Recall started.");
+		new Notice(mode === "full-resync" ? "Full resync started." : "Sync started.");
 
 		try {
 			const result = await syncRecallCards({
-				client: new RecallApiClient({
-					apiKey,
-					baseUrl: RECALL_API_BASE_URL,
-				}),
+				client: this.createRecallClient(apiKey),
 				folderPath,
 				mode,
 				state: this.syncState,
@@ -70,6 +59,7 @@ export default class SyncRecallPlugin extends Plugin {
 			});
 
 			this.syncState = result.state;
+			this.lastSyncAt = new Date().toISOString();
 			await this.savePluginData();
 
 			new Notice(formatSummary(result.summary));
@@ -79,34 +69,77 @@ export default class SyncRecallPlugin extends Plugin {
 		}
 	}
 
+	async testConnection(): Promise<void> {
+		const apiKey = this.getApiKey();
+		if (!apiKey) {
+			return;
+		}
+
+		try {
+			const cardCount = await this.createRecallClient(apiKey).testConnection();
+			new Notice(`Connection worked. ${cardCount} cards are visible.`);
+		} catch (error) {
+			console.error("Sync Recall connection test failed", error);
+			new Notice(formatError(error));
+		}
+	}
+
+	async clearSyncState(): Promise<void> {
+		const clearedData = clearSyncMetadata({
+			settings: this.settings,
+			syncState: this.syncState,
+			lastSyncAt: this.lastSyncAt,
+		});
+
+		this.syncState = clearedData.syncState;
+		this.lastSyncAt = clearedData.lastSyncAt;
+		await this.savePluginData();
+		new Notice("Stored sync state cleared.");
+	}
+
 	async savePluginData(): Promise<void> {
 		await this.saveData({
 			settings: this.settings,
 			syncState: this.syncState,
+			lastSyncAt: this.lastSyncAt,
 		} satisfies SyncRecallData);
 	}
 
 	private async loadPluginData(): Promise<void> {
-		const data = await this.loadData() as Partial<SyncRecallData> | null;
+		const data = normalizePluginData(await this.loadData() as StoredSyncRecallData | null);
 
-		this.settings = {
-			...DEFAULT_SETTINGS,
-			...data?.settings,
-		};
-		this.syncState = normalizeState(data?.syncState);
-	}
-}
-
-function normalizeState(syncState: RecallSyncState | undefined): RecallSyncState {
-	if (!syncState) {
-		return {
-			cards: {},
-		};
+		this.settings = data.settings;
+		this.syncState = data.syncState;
+		this.lastSyncAt = data.lastSyncAt;
 	}
 
-	return {
-		cards: syncState.cards ?? {},
-	};
+	private createRecallClient(apiKey: string): RecallApiClient {
+		return new RecallApiClient({
+			apiKey,
+			baseUrl: RECALL_API_BASE_URL,
+			request: requestUrl,
+		});
+	}
+
+	private getApiKey(): string | null {
+		const apiKey = this.settings.apiKey.trim();
+		if (!apiKey) {
+			new Notice("Add your API key in the plugin settings.");
+			return null;
+		}
+
+		return apiKey;
+	}
+
+	private getFolderPath(): string | null {
+		const folderPath = this.settings.syncFolder.trim();
+		if (!folderPath) {
+			new Notice("Set a target folder in the plugin settings.");
+			return null;
+		}
+
+		return folderPath;
+	}
 }
 
 function formatSummary(summary: RecallSyncSummary): string {

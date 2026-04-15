@@ -1,10 +1,22 @@
 // ABOUTME: Talks to the Recall public API and maps responses into the sync domain model.
 // ABOUTME: Keeps HTTP request details out of the plugin lifecycle and sync engine.
-import { requestUrl } from "obsidian";
-
 import type { RecallCard, RecallCardSummary, RecallClient, RecallChunk } from "./sync-engine";
 
 export const RECALL_API_BASE_URL = "https://api.getrecall.ai/api/v1";
+
+export interface RecallRequest {
+	url: string;
+	headers: Record<string, string>;
+	throw: boolean;
+}
+
+export interface RecallResponse {
+	status: number;
+	json: unknown;
+	text: string;
+}
+
+export type RecallRequestFunction = (request: RecallRequest) => Promise<RecallResponse>;
 
 interface RecallListCardsResponse {
 	results: Array<{
@@ -34,15 +46,18 @@ interface RecallGetCardResponse {
 interface RecallApiClientOptions {
 	apiKey: string;
 	baseUrl: string;
+	request: RecallRequestFunction;
 }
 
 export class RecallApiClient implements RecallClient {
 	private readonly apiKey: string;
 	private readonly baseUrl: string;
+	private readonly request: RecallRequestFunction;
 
 	constructor(options: RecallApiClientOptions) {
 		this.apiKey = options.apiKey;
 		this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+		this.request = options.request;
 	}
 
 	async listCards(): Promise<RecallCardSummary[]> {
@@ -70,8 +85,12 @@ export class RecallApiClient implements RecallClient {
 		};
 	}
 
+	async testConnection(): Promise<number> {
+		return (await this.listCards()).length;
+	}
+
 	private async getJson<ResponseBody>(path: string): Promise<ResponseBody> {
-		const response = await requestUrl({
+		const response = await this.request({
 			url: `${this.baseUrl}${path}`,
 			headers: {
 				Authorization: `Bearer ${this.apiKey}`,
