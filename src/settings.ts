@@ -4,6 +4,7 @@ import { App, PluginSettingTab, Setting } from "obsidian";
 
 import { formatLastSyncStatus } from "./plugin-data";
 import SyncRecallPlugin from "./main";
+import { getSyncLogPath } from "./sync-log";
 
 export class SyncRecallSettingTab extends PluginSettingTab {
 	plugin: SyncRecallPlugin;
@@ -55,6 +56,10 @@ export class SyncRecallSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Last sync")
 			.setDesc(formatLastSyncStatus(this.plugin.lastSyncAt));
+
+		new Setting(containerEl)
+			.setName("Sync log")
+			.setDesc(`Written to ${getSyncLogPath(this.app.vault.configDir)}`);
 
 		new Setting(containerEl)
 			.setName("Run sync")

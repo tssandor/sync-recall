@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS, type SyncRecallSettings } from "./plugin-settings";
 import { RecallApiClient, RECALL_API_BASE_URL } from "./recall-api";
 import { type RecallSyncState, type RecallSyncSummary, syncRecallCards } from "./sync-engine";
 import { SyncRecallSettingTab } from "./settings";
+import { appendSyncLog, getSyncLogPath } from "./sync-log";
 
 export default class SyncRecallPlugin extends Plugin {
 	settings: SyncRecallSettings = DEFAULT_SETTINGS;
@@ -47,6 +48,15 @@ export default class SyncRecallPlugin extends Plugin {
 			return;
 		}
 
+		const startedAt = new Date().toISOString();
+		const startedMs = Date.now();
+		await this.logEvent({
+			event: "sync_started",
+			folderPath,
+			mode,
+			timestamp: startedAt,
+		});
+
 		new Notice(mode === "full-resync" ? "Full resync started." : "Sync started.");
 
 		try {
@@ -61,10 +71,28 @@ export default class SyncRecallPlugin extends Plugin {
 			this.syncState = result.state;
 			this.lastSyncAt = new Date().toISOString();
 			await this.savePluginData();
+			await this.logEvent({
+				durationMs: Date.now() - startedMs,
+				event: "sync_finished",
+				folderPath,
+				lastSyncAt: this.lastSyncAt,
+				mode,
+				summary: result.summary,
+				timestamp: this.lastSyncAt,
+			});
 
 			new Notice(formatSummary(result.summary));
 		} catch (error) {
 			console.error("Sync Recall failed", error);
+			await this.logEvent({
+				durationMs: Date.now() - startedMs,
+				error: formatError(error),
+				event: "sync_failed",
+				folderPath,
+				mode,
+				stack: error instanceof Error ? error.stack : undefined,
+				timestamp: new Date().toISOString(),
+			});
 			new Notice(formatError(error));
 		}
 	}
@@ -77,9 +105,20 @@ export default class SyncRecallPlugin extends Plugin {
 
 		try {
 			const cardCount = await this.createRecallClient(apiKey).testConnection();
+			await this.logEvent({
+				cardCount,
+				event: "connection_test_succeeded",
+				timestamp: new Date().toISOString(),
+			});
 			new Notice(`Connection worked. ${cardCount} cards are visible.`);
 		} catch (error) {
 			console.error("Sync Recall connection test failed", error);
+			await this.logEvent({
+				error: formatError(error),
+				event: "connection_test_failed",
+				stack: error instanceof Error ? error.stack : undefined,
+				timestamp: new Date().toISOString(),
+			});
 			new Notice(formatError(error));
 		}
 	}
@@ -94,6 +133,10 @@ export default class SyncRecallPlugin extends Plugin {
 		this.syncState = clearedData.syncState;
 		this.lastSyncAt = clearedData.lastSyncAt;
 		await this.savePluginData();
+		await this.logEvent({
+			event: "sync_state_cleared",
+			timestamp: new Date().toISOString(),
+		});
 		new Notice("Stored sync state cleared.");
 	}
 
@@ -139,6 +182,14 @@ export default class SyncRecallPlugin extends Plugin {
 		}
 
 		return folderPath;
+	}
+
+	private async logEvent(entry: Record<string, unknown>): Promise<void> {
+		try {
+			await appendSyncLog(this.app.vault.adapter, getSyncLogPath(this.app.vault.configDir), entry);
+		} catch (error) {
+			console.error("Sync Recall logging failed", error);
+		}
 	}
 }
 

@@ -274,3 +274,66 @@ test("full resync rewrites existing files even when hashes are unchanged", async
 		"update:Recall/Alpha - card_alpha.md",
 	]);
 });
+
+test("sync truncates long titles so filenames stay writable", async () => {
+	const store = new MemoryStore();
+	const client = createClient([
+		createCard({
+			id: "card_long",
+			title: "A".repeat(400),
+		}),
+	]);
+
+	const result = await syncRecallCards({
+		client,
+		store,
+		folderPath: "Recall",
+		mode: "incremental",
+		state: emptyState(),
+	});
+
+	assert.deepEqual(result.summary, {
+		created: 1,
+		fetched: 1,
+		renamed: 0,
+		trashed: 0,
+		unchanged: 0,
+		updated: 0,
+	});
+
+	const [filePath] = [...store.files.keys()];
+	assert.ok(filePath);
+	assert.ok(filePath.endsWith(" - card_long.md"));
+	assert.ok(filePath.length < 200);
+});
+
+test("sync errors include the failing card and file path", async () => {
+	const store = new MemoryStore();
+	store.createFile = async () => {
+		throw new Error("boom");
+	};
+
+	const client = createClient([
+		createCard({
+			id: "card_alpha",
+			title: "Alpha",
+		}),
+	]);
+
+	await assert.rejects(
+		() => syncRecallCards({
+			client,
+			store,
+			folderPath: "Recall",
+			mode: "incremental",
+			state: emptyState(),
+		}),
+		(error: unknown) => {
+			assert.equal(
+				(error as Error).message,
+				'Failed to sync card "Alpha" (card_alpha) to "Recall/Alpha - card_alpha.md": boom',
+			);
+			return true;
+		},
+	);
+});

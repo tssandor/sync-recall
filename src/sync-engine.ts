@@ -64,6 +64,8 @@ export interface RecallSyncRequest {
 	store: SyncStore;
 }
 
+const MAX_TITLE_BYTES = 120;
+
 export async function syncRecallCards(request: RecallSyncRequest): Promise<RecallSyncResult> {
 	const summary: RecallSyncSummary = {
 		created: 0,
@@ -80,41 +82,48 @@ export async function syncRecallCards(request: RecallSyncRequest): Promise<Recal
 	await request.store.ensureFolder(request.folderPath);
 
 	for (const cardSummary of await request.client.listCards()) {
-		const card = await request.client.getCard(cardSummary.id);
-		const existingEntry = request.state.cards[card.id];
-		const filePath = buildCardPath(request.folderPath, card);
-		const content = renderCard(card);
-		const contentHash = await hashContent(content);
+		try {
+			const card = await request.client.getCard(cardSummary.id);
+			const existingEntry = request.state.cards[card.id];
+			const filePath = buildCardPath(request.folderPath, card);
+			const content = renderCard(card);
+			const contentHash = await hashContent(content);
 
-		summary.fetched += 1;
+			summary.fetched += 1;
 
-		if (existingEntry && existingEntry.filePath !== filePath && await request.store.hasFile(existingEntry.filePath)) {
-			await request.store.renameFile(existingEntry.filePath, filePath);
-			summary.renamed += 1;
+			if (existingEntry && existingEntry.filePath !== filePath && await request.store.hasFile(existingEntry.filePath)) {
+				await request.store.renameFile(existingEntry.filePath, filePath);
+				summary.renamed += 1;
+			}
+
+			const fileExists = await request.store.hasFile(filePath);
+			const shouldRewrite = (
+				request.mode === "full-resync"
+				|| !existingEntry
+				|| existingEntry.contentHash !== contentHash
+				|| !fileExists
+			);
+
+			if (!fileExists) {
+				await request.store.createFile(filePath, content);
+				summary.created += 1;
+			} else if (shouldRewrite) {
+				await request.store.updateFile(filePath, content);
+				summary.updated += 1;
+			} else {
+				summary.unchanged += 1;
+			}
+
+			nextState.cards[card.id] = {
+				filePath,
+				contentHash,
+			};
+		} catch (error) {
+			const filePath = buildCardPath(request.folderPath, cardSummary);
+			throw new Error(
+				`Failed to sync card "${cardSummary.title}" (${cardSummary.id}) to "${filePath}": ${formatErrorMessage(error)}`,
+			);
 		}
-
-		const fileExists = await request.store.hasFile(filePath);
-		const shouldRewrite = (
-			request.mode === "full-resync"
-			|| !existingEntry
-			|| existingEntry.contentHash !== contentHash
-			|| !fileExists
-		);
-
-		if (!fileExists) {
-			await request.store.createFile(filePath, content);
-			summary.created += 1;
-		} else if (shouldRewrite) {
-			await request.store.updateFile(filePath, content);
-			summary.updated += 1;
-		} else {
-			summary.unchanged += 1;
-		}
-
-		nextState.cards[card.id] = {
-			filePath,
-			contentHash,
-		};
 	}
 
 	for (const [cardId, entry] of Object.entries(request.state.cards)) {
@@ -135,7 +144,7 @@ export async function syncRecallCards(request: RecallSyncRequest): Promise<Recal
 }
 
 function buildCardPath(folderPath: string, card: RecallCardSummary): string {
-	return `${trimSlashes(folderPath)}/${sanitizePathSegment(card.title)} - ${card.id}.md`;
+	return `${trimSlashes(folderPath)}/${truncateToBytes(sanitizePathSegment(card.title), MAX_TITLE_BYTES)} - ${card.id}.md`;
 }
 
 function trimSlashes(path: string): string {
@@ -212,6 +221,24 @@ function sanitizeFrontmatterValue(value: string): string {
 	return value.replace(/\r?\n/g, " ").trim();
 }
 
+function truncateToBytes(value: string, maxBytes: number): string {
+	if (new TextEncoder().encode(value).length <= maxBytes) {
+		return value;
+	}
+
+	let truncated = "";
+	for (const character of value) {
+		const candidate = `${truncated}${character}`;
+		if (new TextEncoder().encode(candidate).length > maxBytes) {
+			break;
+		}
+
+		truncated = candidate;
+	}
+
+	return truncated.trimEnd() || "Untitled";
+}
+
 async function hashContent(content: string): Promise<string> {
 	const data = new TextEncoder().encode(content);
 	const digest = await crypto.subtle.digest("SHA-256", data);
@@ -219,4 +246,12 @@ async function hashContent(content: string): Promise<string> {
 	return Array.from(new Uint8Array(digest))
 		.map((value) => value.toString(16).padStart(2, "0"))
 		.join("");
+}
+
+function formatErrorMessage(error: unknown): string {
+	if (error instanceof Error) {
+		return error.message;
+	}
+
+	return String(error);
 }
